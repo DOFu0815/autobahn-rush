@@ -14,7 +14,7 @@
 <title>AUTOBAHN RUSH — Level Racer</title>
 <style>
   html, body { margin:0; padding:0; height:100%; background:#07080c; overflow:hidden; }
-  canvas { display:block; touch-action:none; }
+  canvas { display:block; touch-action:none; position:fixed; inset:0; width:100%; height:100%; }
 </style>
 </head>
 <body>
@@ -28,11 +28,13 @@ const ctx = cv.getContext('2d');
 let W = 0, H = 0, DPR = 1;
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
-  W = window.innerWidth; H = window.innerHeight;
+  W = cv.clientWidth || window.innerWidth; H = cv.clientHeight || window.innerHeight;
   cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
-  cv.style.width = W + 'px'; cv.style.height = H + 'px';
 }
-window.addEventListener('resize', resize); resize();
+window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', () => setTimeout(resize, 120));
+if (window.visualViewport) { visualViewport.addEventListener('resize', resize); visualViewport.addEventListener('scroll', resize); }
+resize();
 
 // ================= Helpers =================
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
@@ -220,30 +222,26 @@ window.addEventListener('keydown', e => {
 window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
 function startOrRestart() { if (state !== 'play') startGame(); }
 
-// Touch: links/rechts tippen = Spur, halten = Boost
-let touchX = null;
+// Touch/Maus: Finger ziehen = lenken; nach oben wischen = Boost
+let dragX = null, dragY0 = 0;
+function ptrHit(e) { return btnRects.find(b => e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h); }
 cv.addEventListener('pointerdown', e => {
-  touchX = e.clientX;
-  if (state === 'menu' || state === 'shop' || state === 'pause') {
-    const hit = btnRects.find(b => e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h);
-    if (hit) hit.action();
-    return;
-  }
-  if (state === 'over') {
-    const hit = btnRects.find(b => e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h);
-    if (hit) { hit.action(); return; }
-    startGame(); return;
-  }
-  if (state === 'play') {
-    const hit = btnRects.find(b => e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h);
-    if (hit) { hit.action(); return; }
-  }
-  if (e.clientX < W * 0.3) keys['arrowleft'] = true;
-  else if (e.clientX > W * 0.7) keys['arrowright'] = true;
-  else keys[' '] = true;
+  e.preventDefault();
+  const hit = ptrHit(e);
+  if (hit) { hit.action(); return; }
+  if (state === 'over') { startGame(); return; }
+  if (state === 'play') { dragX = e.clientX; dragY0 = e.clientY; }
 });
-cv.addEventListener('pointerup', e => { keys['arrowleft'] = false; keys['arrowright'] = false; keys[' '] = false; touchX = null; });
-cv.addEventListener('pointercancel', () => { keys['arrowleft'] = false; keys['arrowright'] = false; keys[' '] = false; });
+window.addEventListener('pointermove', e => {
+  if (dragX === null || state !== 'play') return;
+  const dx = e.clientX - dragX; dragX = e.clientX;
+  const minX = laneX(0) + player.w / 2 + 6, maxX = laneX(3) + laneW() - player.w / 2 - 6;
+  player.x = clamp(player.x + dx * 1.15, minX, maxX);
+  player.vx = 0;
+  keys[' '] = (dragY0 - e.clientY) > 46;
+});
+window.addEventListener('pointerup', () => { dragX = null; keys[' '] = false; });
+window.addEventListener('pointercancel', () => { dragX = null; keys[' '] = false; });
 
 // ================= Wetter =================
 function seedWeather() {
@@ -856,7 +854,11 @@ function drawHUD() {
     const a = bannerT < 1.2 ? 1 : 1 - (bannerT - 1.2) / 0.6;
     const s = 1 + 0.3 * Math.exp(-bannerT * 4);
     ctx.globalAlpha = a;
-    ctx.font = '900 ' + Math.round(38 * s) + 'px "Segoe UI", system-ui, sans-serif';
+    let bSize = Math.round(38 * s);
+    ctx.font = '900 ' + bSize + 'px "Segoe UI", system-ui, sans-serif';
+    const bW = ctx.measureText(bannerText).width;
+    if (bW > W * 0.94) { bSize = Math.floor(bSize * W * 0.94 / bW); ctx.font = '900 ' + bSize + 'px "Segoe UI", system-ui, sans-serif'; }
+    ctx.textAlign = 'center';
     ctx.fillStyle = '#ffd166';
     ctx.fillText(bannerText, W / 2, H * 0.24);
     ctx.globalAlpha = 1;
@@ -867,7 +869,10 @@ function drawHUD() {
     ctx.fillStyle = 'rgba(7,8,12,0.72)';
     ctx.fillRect(0, 0, W, H);
     ctx.textAlign = 'center';
-    ctx.font = '900 ' + Math.round(clamp(H * 0.085, 26, 50)) + 'px "Segoe UI", system-ui, sans-serif';
+    let tSize = Math.round(clamp(Math.min(H * 0.085, W * 0.115), 22, 50));
+    ctx.font = '900 ' + tSize + 'px "Segoe UI", system-ui, sans-serif';
+    const tW = ctx.measureText('AUTOBAHN RUSH').width;
+    if (tW > W * 0.92) { tSize = Math.floor(tSize * W * 0.92 / tW); ctx.font = '900 ' + tSize + 'px "Segoe UI", system-ui, sans-serif'; }
     ctx.fillStyle = '#ffd166';
     ctx.fillText('AUTOBAHN RUSH', W / 2, H * 0.13);
     ctx.font = '600 15px "Segoe UI", system-ui, sans-serif';
@@ -886,14 +891,21 @@ function drawHUD() {
     const bh = clamp((H * 0.94 - (H * 0.27 + 78) - 56 - 3 * 14) / 4, 24, 48);
     const by0 = Math.max(H * 0.40, H * 0.27 + 78);
     labels.forEach((t, i) => drawBtn(t, W / 2, by0 + i * (bh + 14), bw, bh, menuSel === i, actions[i]));
-    const infoY = Math.min(by0 + 4 * (bh + 14) + 24, H - 26);
-    ctx.font = '500 13px "Segoe UI", system-ui, sans-serif';
+    const infoY = Math.min(by0 + 4 * (bh + 14) + 24, H - 44);
     ctx.fillStyle = 'rgba(255,255,255,0.55)';
-    ctx.fillText('← → Spur   ·   ↑ ↓ Gas/Bremse   ·   Space Boost   ·   M Ton   ·   Esc Menü', W / 2, infoY);
+    ctx.textAlign = 'center';
+    const helpLines = W < 560 ? ['Lenken: Finger ziehen oder ← →', 'Boost: Space / hoch wischen · M Ton · Esc Pause'] : ['Lenken: ← → / Finger ziehen   ·   Boost: Space / hoch wischen   ·   M Ton   ·   Esc Pause'];
+    helpLines.forEach((t, i) => {
+      let fs = W < 560 ? 12 : 13;
+      ctx.font = '500 ' + fs + 'px "Segoe UI", system-ui, sans-serif';
+      const tw = ctx.measureText(t).width;
+      if (tw > W * 0.94) { fs = Math.floor(fs * W * 0.94 / tw); ctx.font = '500 ' + fs + 'px "Segoe UI", system-ui, sans-serif'; }
+      ctx.fillText(t, W / 2, infoY + i * 16);
+    });
     ctx.font = '700 14px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = '#ffd166';
     ctx.globalAlpha = 0.55 + 0.45 * Math.sin(performance.now() / 300);
-    ctx.fillText('Starten: Button antippen oder Enter', W / 2, Math.min(by0 + 4 * (bh + 14) + 50, H - 8));
+    ctx.fillText('Starten: Button antippen oder Enter', W / 2, Math.min(infoY + helpLines.length * 16 + 16, H - 8));
     ctx.globalAlpha = 1;
   }
 
