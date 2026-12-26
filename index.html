@@ -81,6 +81,25 @@ function diffParams(L) {
 
 // ================= State =================
 let state = 'menu'; // menu | play | over
+let coins = +(localStorage.getItem('rush_coins') || 0);
+let skinId = localStorage.getItem('rush_skin') || 'orange';
+const SKINS = [
+  { id:'orange',  name:'ORANGE KLASSIK', price:0,    body:'#ff6b35', roof:'#c94f1e' },
+  { id:'blau',    name:'BLITZ BLAU',     price:300,  body:'#3aa0ff', roof:'#1f6fc4' },
+  { id:'gruen',   name:'NEON GRÜN',      price:600,  body:'#39e07a', roof:'#1fa85a' },
+  { id:'pink',    name:'VIOLETTER PINK', price:900,  body:'#ff4fa3', roof:'#c22f7a' },
+  { id:'gold',    name:'GS GOLD',         price:1500, body:'#ffd166', roof:'#c79a2e' },
+  { id:'weiss',   name:'GHOST WEISS',    price:2500, body:'#f2f2f2', roof:'#b9bdc6' },
+];
+let ownedSkins;
+try { ownedSkins = JSON.parse(localStorage.getItem('rush_skins')); } catch (e) { ownedSkins = null; }
+if (!Array.isArray(ownedSkins) || ownedSkins.length === 0) ownedSkins = ['orange'];
+let shopSel = 0, menuSel = 0, btnRects = [];
+if (!SKINS.some(s => s.id === skinId)) skinId = 'orange';
+function saveCoins() { localStorage.setItem('rush_coins', coins); }
+function saveSkins() { localStorage.setItem('rush_skins', JSON.stringify(ownedSkins)); }
+function saveSkin() { localStorage.setItem('rush_skin', skinId); }
+function curSkin() { return SKINS.find(s => s.id === skinId) || SKINS[0]; }
 let score = 0, best = +(localStorage.getItem('rush_best') || 0);
 let dist = 0;            // gefahrene Pixel (Welt)
 let speed = 0;            // px/s
@@ -92,7 +111,7 @@ let lvl = 0, lvlStart = 0, lvlEnd = levelLen(0);
 let bannerText = '', bannerT = 99;
 let windNow = 0;
 let curWeather = null;
-let rain = [], snow = [], hazards = [];
+let rain = [], snow = [], hazards = [], coinsArr = [];
 let hazardT = 0, spawnT = 0, traffic = [], decor = [], parts = [], floats = [];
 let decorT = 0;
 
@@ -141,10 +160,24 @@ function engineTick() {
 const keys = {};
 window.addEventListener('keydown', e => {
   if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown',' ','Space'].includes(e.key) || ['a','d','w','s','A','D','W','S'].includes(e.key)) e.preventDefault();
-  keys[e.key.toLowerCase()] = true;
-  if (e.key === ' ') startOrRestart();
-  if (e.key.toLowerCase() === 'm') { muted = !muted; blip(muted ? 300 : 700, 0.08, 'sine', 0.05); }
-  if (e.key === 'Enter') startOrRestart();
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  if (k === 'm') { muted = !muted; blip(muted ? 300 : 700, 0.08, 'sine', 0.05); return; }
+  if (state === 'menu') {
+    if (k === 'arrowup' || k === 'w') { menuSel = (menuSel + 2) % 3; blip(520, 0.04, 'sine', 0.04); }
+    if (k === 'arrowdown' || k === 's') { menuSel = (menuSel + 1) % 3; blip(520, 0.04, 'sine', 0.04); }
+    if (k === ' ' || k === 'enter') activateMenu();
+  } else if (state === 'shop') {
+    if (k === 'arrowup' || k === 'w') { shopSel = (shopSel + SKINS.length - 1) % SKINS.length; blip(520, 0.04, 'sine', 0.04); }
+    if (k === 'arrowdown' || k === 's') { shopSel = (shopSel + 1) % SKINS.length; blip(520, 0.04, 'sine', 0.04); }
+    if (k === ' ' || k === 'enter') shopActivate(shopSel);
+    if (k === 'escape' || k === 'backspace') { state = 'menu'; menuSel = 1; }
+  } else if (state === 'over') {
+    if (k === 'escape') { state = 'menu'; menuSel = 0; }
+    else if (k === ' ' || k === 'enter') startGame();
+  } else if (state === 'play') {
+    if (k === 'escape') { state = 'menu'; menuSel = 0; }
+  }
 });
 window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
 function startOrRestart() { if (state !== 'play') startGame(); }
@@ -153,7 +186,16 @@ function startOrRestart() { if (state !== 'play') startGame(); }
 let touchX = null;
 cv.addEventListener('pointerdown', e => {
   touchX = e.clientX;
-  if (state !== 'play') { startGame(); return; }
+  if (state === 'menu' || state === 'shop') {
+    const hit = btnRects.find(b => e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h);
+    if (hit) hit.action();
+    return;
+  }
+  if (state === 'over') {
+    const hit = btnRects.find(b => e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h);
+    if (hit) { hit.action(); return; }
+    startGame(); return;
+  }
   if (e.clientX < W * 0.3) keys['arrowleft'] = true;
   else if (e.clientX > W * 0.7) keys['arrowright'] = true;
   else keys[' '] = true;
@@ -175,7 +217,7 @@ function startGame() {
   score = 0; dist = 0; speed = 0; boost = 1; boosting = false;
   shake = 0; flash = 0; simT = 0;
   lvl = 0; lvlStart = 0; lvlEnd = levelLen(0);
-  traffic = []; hazards = []; parts = []; floats = []; decor = [];
+  traffic = []; hazards = []; parts = []; floats = []; decor = []; coinsArr = [];
   spawnT = 0.8; hazardT = 2.5; decorT = 0;
   windNow = 0;
   player.lane = 1; player.x = laneCenter(1); player.vx = 0; player.tilt = 0;
@@ -310,6 +352,23 @@ function update(dt) {
         floats.push({ x: player.x, y: H - 190, t: 0, life: 0.8, txt: 'NAHE KURVE +25' });
         blip(880, 0.07, 'triangle', 0.05);
       }
+    }
+  }
+
+  // Münzen spawnen (gelegentlich in freier Spur)
+  if (state === 'play' && Math.random() < dt * 0.9) {
+    const lane = Math.floor(rand(0, 4));
+    const crowded = traffic.some(c => c.lane === lane && c.y < 260) || hazards.some(h => h.lane === lane && h.y < 260);
+    if (!crowded) coinsArr.push({ lane, x: laneCenter(lane), y: -40, t: 0, val: 10 + lvl * 2 });
+  }
+  for (let i = coinsArr.length - 1; i >= 0; i--) {
+    const c = coinsArr[i]; c.y += speed * dt; c.t += dt;
+    if (c.y > H + 40) { coinsArr.splice(i, 1); continue; }
+    if (Math.abs(c.y - (H - 130)) < 34 && Math.abs(c.x - player.x) < 40) {
+      coins += c.val; saveCoins();
+      floats.push({ x: player.x, y: H - 200, t: 0, life: 0.8, txt: '+' + c.val });
+      blip(1046, 0.06, 'triangle', 0.05);
+      coinsArr.splice(i, 1);
     }
   }
 
@@ -468,7 +527,7 @@ function render() {
   const seg = 46;
   const off = (dist % (seg * 2));
   for (let y = -seg * 2; y < H + seg; y += seg) {
-    const even = (Math.floor((y + off) / seg) % 2) === 0;
+    const even = (Math.floor((y - off) / seg) % 2) === 0;
     ctx.fillStyle = even ? rgbStr(disp.edge) : '#d84343';
     ctx.fillRect(rx - 10, y, 10, seg);
     ctx.fillRect(rx + roadW(), y, 10, seg);
@@ -479,9 +538,26 @@ function render() {
   const dOff = dist % (dashLen + gap);
   for (let l = 1; l < 4; l++) {
     const x = laneX(l) - 3;
-    for (let y = -dashLen - dOff; y < H + dashLen; y += dashLen + gap) ctx.fillRect(x, y, 6, dashLen);
+    for (let y = dOff - dashLen - (dashLen + gap); y < H + dashLen; y += dashLen + gap) ctx.fillRect(x, y, 6, dashLen);
   }
 
+  // Münzen
+  for (const c of coinsArr) {
+    const bob = Math.sin(c.t * 5) * 2;
+    ctx.save();
+    ctx.translate(c.x, c.y + bob);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath(); ctx.ellipse(0, 12, 9, 3.5, 0, 0, 6.2832); ctx.fill();
+    const squish = Math.abs(Math.cos(c.t * 3.2));
+    ctx.scale(Math.max(0.25, squish), 1);
+    ctx.fillStyle = '#ffd166';
+    ctx.beginPath(); ctx.arc(0, 0, 10, 0, 6.2832); ctx.fill();
+    ctx.strokeStyle = '#c79a2e'; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(0, 0, 10, 0, 6.2832); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.beginPath(); ctx.arc(-3, -3, 2.6, 0, 6.2832); ctx.fill();
+    ctx.restore();
+  }
   // Hindernisse
   for (const hz of hazards) { if (hz.type === 'cone') drawCone(hz.x, hz.y, hz.w); else drawBarrier(hz.x, hz.y, hz.w, hz.h); }
 
@@ -494,7 +570,8 @@ function render() {
 
   // Spieler
   if (state !== 'over' || Math.floor(simT * 10) % 2 === 0) {
-    drawCar(player.x, H - 130, player.w, player.h, boosting ? '#ffca3a' : '#ff6b35', '#c94f1e', disp.glow, player.tilt);
+    const pskin = curSkin();
+    drawCar(player.x, H - 130, player.w, player.h, pskin.body, pskin.roof, disp.glow, player.tilt);
   }
 
   // Wind-Strichen
@@ -565,6 +642,38 @@ function render() {
   drawHUD();
 }
 
+function activateMenu() {
+  if (menuSel === 0) startGame();
+  else if (menuSel === 1) { state = 'shop'; shopSel = 0; blip(620, 0.07, 'sine', 0.06); }
+  else if (menuSel === 2) { muted = !muted; blip(muted ? 300 : 700, 0.08, 'sine', 0.05); }
+}
+function shopActivate(i) {
+  const s = SKINS[i];
+  if (ownedSkins.includes(s.id)) {
+    if (skinId !== s.id) { skinId = s.id; saveSkin(); blip(760, 0.08, 'triangle', 0.06); }
+  } else if (coins >= s.price) {
+    coins -= s.price; saveCoins();
+    ownedSkins.push(s.id); saveSkins();
+    skinId = s.id; saveSkin();
+    blip(880, 0.1, 'triangle', 0.07); setTimeout(() => blip(1175, 0.14, 'triangle', 0.07), 100);
+  } else {
+    blip(150, 0.18, 'sawtooth', 0.08);
+  }
+}
+function drawBtn(label, cx, y, w, h, sel, action) {
+  const x = cx - w / 2;
+  btnRects.push({ x, y, w, h, action });
+  ctx.fillStyle = sel ? 'rgba(255,209,102,0.16)' : 'rgba(255,255,255,0.06)';
+  rr(x, y, w, h, 12); ctx.fill();
+  ctx.strokeStyle = sel ? '#ffd166' : 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = sel ? 2 : 1;
+  rr(x, y, w, h, 12); ctx.stroke();
+  ctx.font = '800 17px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = sel ? '#ffd166' : 'rgba(255,255,255,0.92)';
+  ctx.fillText(label, cx, y + h / 2 + 1);
+  ctx.textBaseline = 'alphabetic';
+}
 function drawHUD() {
   ctx.textAlign = 'left';
   ctx.font = '800 26px "Segoe UI", system-ui, sans-serif';
@@ -578,6 +687,14 @@ function drawHUD() {
   ctx.font = '800 22px "Segoe UI", system-ui, sans-serif';
   ctx.fillStyle = 'rgba(255,255,255,0.92)';
   ctx.fillText(Math.round(speed / 8) + ' km/h', W - 18, 40);
+  ctx.textAlign = 'right';
+  ctx.font = '800 16px "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText(String(coins), W - 18, 64);
+  const ctw = ctx.measureText(String(coins)).width;
+  ctx.beginPath(); ctx.arc(W - 18 - ctw - 12, 59, 7, 0, 6.2832); ctx.fill();
+  ctx.strokeStyle = '#c79a2e'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(W - 18 - ctw - 12, 59, 7, 0, 6.2832); ctx.stroke();
 
   // Level-Anzeige + Fortschritt (Mitte oben)
   const d = levelDefFor(lvl);
@@ -613,29 +730,84 @@ function drawHUD() {
   }
 
   if (state === 'menu') {
+    btnRects.length = 0;
     ctx.fillStyle = 'rgba(7,8,12,0.72)';
     ctx.fillRect(0, 0, W, H);
     ctx.textAlign = 'center';
-    ctx.font = '900 52px "Segoe UI", system-ui, sans-serif';
+    ctx.font = '900 50px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = '#ffd166';
-    ctx.fillText('AUTOBAHN RUSH', W / 2, H * 0.3);
-    ctx.font = '600 16px "Segoe UI", system-ui, sans-serif';
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.fillText('Leertaste / Enter zum Starten', W / 2, H * 0.3 + 44);
-    ctx.font = '500 14px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('AUTOBAHN RUSH', W / 2, H * 0.15);
+    ctx.font = '600 15px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.fillText('LEVEL RACER  ·  REKORD ' + best + ' m  ·  MÜNZEN ' + coins, W / 2, H * 0.15 + 28);
+    // Auto-Vorschau mit aktuellem Lack
+    const mskin = curSkin();
+    drawCar(W / 2, H * 0.27, 42, 74, mskin.body, mskin.roof, 0.6, 0);
+    ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,0.6)';
-    const lines = [
-      '← → / A D  Spur wechseln      ↑ ↓  Gas / Bremsen',
-      'Leertaste  Boost      M  Ton an/aus',
-      '',
-      'Level für Level schwerer: jedes Level bringt ein eigenes',
-      'Theme & Wetter — Tag, Abend, Nacht, Nebel, Gewitter, Schnee …',
-      'Ab Level 4: Cones, ab Level 6: Barrieren. Nahe Vorbeifahrt: +25 m',
-    ];
-    lines.forEach((t, i) => ctx.fillText(t, W / 2, H * 0.48 + i * 24));
+    ctx.fillText('AKTIVER LACK: ' + mskin.name.toUpperCase(), W / 2, H * 0.27 + 58);
+    const labels = ['▶  SPIEL STARTEN', 'SHOP  (MÜNZEN AUSGEBEN)', 'SOUND: ' + (muted ? 'AUS' : 'AN')];
+    const actions = [() => startGame(), () => { state = 'shop'; shopSel = 0; blip(620, 0.07, 'sine', 0.06); }, () => { muted = !muted; blip(muted ? 300 : 700, 0.08, 'sine', 0.05); }];
+    const bw = Math.min(320, W * 0.8), bh = 48;
+    const by0 = Math.max(H * 0.40, H * 0.27 + 78);
+    labels.forEach((t, i) => drawBtn(t, W / 2, by0 + i * (bh + 14), bw, bh, menuSel === i, actions[i]));
+    const infoY = Math.min(by0 + 3 * (bh + 14) + 24, H - 26);
+    ctx.font = '500 13px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('← → Spur   ·   ↑ ↓ Gas/Bremse   ·   Space Boost   ·   M Ton   ·   Esc Menü', W / 2, infoY);
+    ctx.font = '700 14px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#ffd166';
+    ctx.globalAlpha = 0.55 + 0.45 * Math.sin(performance.now() / 300);
+    ctx.fillText('Starten: Button antippen oder Enter', W / 2, Math.min(by0 + 3 * (bh + 14) + 50, H - 8));
+    ctx.globalAlpha = 1;
   }
 
+  if (state === 'shop') {
+    btnRects.length = 0;
+    ctx.fillStyle = 'rgba(7,8,12,0.85)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.font = '900 34px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText('SHOP', W / 2, H * 0.08);
+    ctx.font = '700 15px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillText('MÜNZEN: ' + coins + '   (goldene Münzen im Spiel einsammeln)', W / 2, H * 0.08 + 26);
+    const rowW = Math.min(440, W * 0.92), top = H * 0.08 + 48;
+    const rowH = clamp((H * 0.94 - top - 58) / SKINS.length - 8, 34, 50);
+    SKINS.forEach((s, i) => {
+      const y = top + i * (rowH + 8);
+      const sel = shopSel === i;
+      const owned = ownedSkins.includes(s.id);
+      const active = skinId === s.id;
+      ctx.fillStyle = sel ? 'rgba(255,209,102,0.14)' : 'rgba(255,255,255,0.05)';
+      rr(W / 2 - rowW / 2, y, rowW, rowH, 10); ctx.fill();
+      ctx.strokeStyle = sel ? '#ffd166' : 'rgba(255,255,255,0.18)';
+      ctx.lineWidth = sel ? 2 : 1;
+      rr(W / 2 - rowW / 2, y, rowW, rowH, 10); ctx.stroke();
+      ctx.fillStyle = s.body;
+      rr(W / 2 - rowW / 2 + 14, y + rowH / 2 - 9, 18, 18, 5); ctx.fill();
+      ctx.strokeStyle = s.roof; ctx.lineWidth = 2;
+      rr(W / 2 - rowW / 2 + 14, y + rowH / 2 - 9, 18, 18, 5); ctx.stroke();
+      ctx.textAlign = 'left';
+      ctx.font = '800 16px "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.fillText(s.name.toUpperCase(), W / 2 - rowW / 2 + 44, y + rowH / 2 - 3);
+      ctx.font = '600 12px "Segoe UI", system-ui, sans-serif';
+      let status, sColor;
+      if (active) { status = '✔ GEWÄHLT'; sColor = '#7bffb0'; }
+      else if (owned) { status = 'Besitz — antippen zum Anwenden'; sColor = 'rgba(255,255,255,0.6)'; }
+      else if (coins >= s.price) { status = s.price + ' Münzen — antippen zum Kaufen'; sColor = '#ffd166'; }
+      else { status = s.price + ' Münzen — zu wenig Münzen'; sColor = 'rgba(255,120,120,0.9)'; }
+      ctx.fillStyle = sColor;
+      ctx.fillText(status, W / 2 - rowW / 2 + 44, y + rowH / 2 + 15);
+      ctx.textAlign = 'center';
+      btnRects.push({ x: W / 2 - rowW / 2, y, w: rowW, h: rowH, action: () => shopActivate(i) });
+    });
+    drawBtn('ZURÜCK INS MENÜ  (Esc)', W / 2, top + SKINS.length * (rowH + 8) + 4, Math.min(320, W * 0.8), 44, true, () => { state = 'menu'; menuSel = 0; });
+  }
   if (state === 'over') {
+    btnRects.length = 0;
     ctx.fillStyle = 'rgba(7,8,12,0.66)';
     ctx.fillRect(0, 0, W, H);
     ctx.textAlign = 'center';
@@ -653,6 +825,7 @@ function drawHUD() {
     ctx.font = '600 15px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,0.7)';
     ctx.fillText('Leertaste / Enter / Tap für neue Runde', W / 2, H * 0.34 + 108);
+    drawBtn('ZURÜCK INS HAUPTMENÜ', W / 2, H * 0.34 + 126, 260, 40, true, () => { state = 'menu'; menuSel = 0; });
   }
 }
 
