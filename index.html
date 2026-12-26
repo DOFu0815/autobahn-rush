@@ -11,7 +11,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="favicon.png">
-<title>AUTOBAHN RUSH — Level Racer</title>
+<title>AUTOBAHN RUSH — Endless Racer</title>
 <style>
   html, body { margin:0; padding:0; height:100%; background:#07080c; overflow:hidden; }
   canvas { display:block; touch-action:none; position:fixed; inset:0; width:100%; height:100%; }
@@ -85,9 +85,9 @@ function rr(x, y, w, h, r) {
   ctx.closePath();
 }
 
-// ================= Level-Definitionen =================
-// Jedes Level: eigenes Theme, Wetter, Wind, Nebel. Ab Level 4 (Index 3): Hindernisse.
-const LEVEL_DEFS = [
+// ================= Phasen (Tageszeit + Wetter) =================
+// Jede Phase: eigenes Theme, Wetter, Wind, Nebel. Wechselt zufällig nach mind. 1000 m.
+const PHASES = [
   { name:'TAG',          off:'#3f7d45', offDark:'#33683a', road:'#42454f', edge:'#efe9da', dash:'#f7f4e8', glow:0,    weather:null,   wind:0,   fog:0    },
   { name:'ABENDGLOW',    off:'#5c3a50', offDark:'#4a2f44', road:'#3b3644', edge:'#ffd9a0', dash:'#ffe9c9', glow:0.45, weather:null,   wind:0,   fog:0.15 },
   { name:'NACHT',        off:'#131722', offDark:'#0e121b', road:'#23252e', edge:'#93a6ff', dash:'#b3c4ff', glow:1,    weather:null,   wind:0,   fog:0.1  },
@@ -97,11 +97,14 @@ const LEVEL_DEFS = [
   { name:'MORGENGRAU',   off:'#6d5560', offDark:'#584450', road:'#3f3a44', edge:'#ffd9c4', dash:'#ffe8da', glow:0.2,  weather:null,   wind:0,   fog:0.5  },
   { name:'ENDLOS-NACHT', off:'#0d0f16', offDark:'#090b10', road:'#1d1f27', edge:'#7f92ff', dash:'#9fb0ff', glow:1,    weather:'rain', wind:0.5, fog:0.2 },
 ];
-function levelDefFor(L) {
-  if (L < LEVEL_DEFS.length) return LEVEL_DEFS[L];
-  return Object.assign({}, LEVEL_DEFS[L % LEVEL_DEFS.length], { name: 'ZONE ' + (L + 1) });
+let curPhase = 0, phaseChanges = 0, nextPhaseAt = 0, phaseStartAt = 0, tier = 0;
+function curDef() { return PHASES[curPhase]; }
+function pickPhase() {
+  if (PHASES.length < 2) return 0;
+  let i = curPhase;
+  while (i === curPhase) i = Math.floor(gameRNG() * PHASES.length);
+  return i;
 }
-function levelLen(L) { return 700 + L * 180; } // Meter pro Level
 function diffParams(L) {
   return {
     speedMult: 1 + Math.min(L, 24) * 0.09,
@@ -143,7 +146,6 @@ let boost = 1;            // Boost-Energie 0..1
 let boosting = false;
 let shake = 0, flash = 0;
 let simT = 0;
-let lvl = 0, lvlStart = 0, lvlEnd = levelLen(0);
 let bannerText = '', bannerT = 99;
 let windNow = 0;
 let curWeather = null;
@@ -152,7 +154,7 @@ let hazardT = 0, spawnT = 0, traffic = [], decor = [], parts = [], floats = [];
 let decorT = 0;
 
 // Theme-Display (wird pro Level weich interpoliert)
-const disp = { off: hex2rgb(LEVEL_DEFS[0].off), offDark: hex2rgb(LEVEL_DEFS[0].offDark), road: hex2rgb(LEVEL_DEFS[0].road), edge: hex2rgb(LEVEL_DEFS[0].edge), dash: hex2rgb(LEVEL_DEFS[0].dash), glow: 0, fog: 0 };
+const disp = { off: hex2rgb(PHASES[0].off), offDark: hex2rgb(PHASES[0].offDark), road: hex2rgb(PHASES[0].road), edge: hex2rgb(PHASES[0].edge), dash: hex2rgb(PHASES[0].dash), glow: 0, fog: 0 };
 function snapTheme(d) {
   disp.off = hex2rgb(d.off); disp.offDark = hex2rgb(d.offDark); disp.road = hex2rgb(d.road);
   disp.edge = hex2rgb(d.edge); disp.dash = hex2rgb(d.dash); disp.glow = d.glow; disp.fog = d.fog;
@@ -246,7 +248,7 @@ window.addEventListener('pointercancel', () => { dragX = null; keys[' '] = false
 // ================= Wetter =================
 function seedWeather() {
   rain = []; snow = [];
-  curWeather = levelDefFor(lvl).weather;
+  curWeather = curDef().weather;
   if (curWeather === 'rain') for (let i = 0; i < 130; i++) rain.push({ x: rand(0, W), y: rand(0, H), l: rand(10, 24), s: rand(700, 1200) });
   if (curWeather === 'snow') for (let i = 0; i < 90; i++) snow.push({ x: rand(0, W), y: rand(0, H), r: rand(1.5, 3.5), ph: rand(0, 6.28), s: rand(50, 140) });
 }
@@ -259,24 +261,24 @@ function startGame(daily) {
   state = 'play';
   score = 0; dist = 0; speed = 0; boost = 1; boosting = false;
   shake = 0; flash = 0; simT = 0;
-  lvl = 0; lvlStart = 0; lvlEnd = levelLen(0);
+  tier = 0; phaseChanges = 0; curPhase = Math.floor(gameRNG() * PHASES.length); phaseStartAt = 0; nextPhaseAt = 1000 + gameRNG() * 900;
   traffic = []; hazards = []; parts = []; floats = []; decor = []; coinsArr = []; powerups = [];
   spawnT = 0.8; hazardT = 2.5; decorT = 0;
   windNow = 0;
   player.lane = 1; player.x = laneCenter(1); player.vx = 0; player.tilt = 0;
   seedWeather();
-  snapTheme(levelDefFor(0));
-  bannerText = 'LEVEL 1 · ' + levelDefFor(0).name; bannerT = 0;
+  snapTheme(curDef());
+  bannerText = curDef().name; bannerT = 0;
   blip(440, 0.1, 'square', 0.06);
 }
 
 // ================= Level-Aufstieg =================
-function levelUp() {
-  lvl++;
-  lvlStart = lvlEnd;
-  lvlEnd += levelLen(lvl);
-  const d = levelDefFor(lvl);
-  bannerText = 'LEVEL ' + (lvl + 1) + ' · ' + d.name;
+function phaseChange() {
+  curPhase = pickPhase();
+  phaseChanges++; tier++;
+  phaseStartAt = score;
+  nextPhaseAt = score + 1000 + gameRNG() * 900;
+  bannerText = curDef().name;
   bannerT = 0;
   flash = Math.max(flash, 0.5);
   seedWeather();
@@ -308,7 +310,7 @@ function update(dt) {
   if (puMagnet > 0) puMagnet = Math.max(0, puMagnet - dt);
   if (puX2 > 0) puX2 = Math.max(0, puX2 - dt);
   flash = Math.max(0, flash - dt * 2);
-  lerpTheme(levelDefFor(lvl), 1 - Math.exp(-2.5 * dt));
+  lerpTheme(curDef(), 1 - Math.exp(-2.5 * dt));
 
   // Partikel
   for (let i = parts.length - 1; i >= 0; i--) {
@@ -338,11 +340,11 @@ function update(dt) {
 
   if (state !== 'play') { engineTick(); return; }
 
-  const D = diffParams(lvl);
-  const def = levelDefFor(lvl);
+  const D = diffParams(tier);
+  const def = curDef();
 
-  // Level-Aufstieg
-  if (score >= lvlEnd) levelUp();
+  // Phasenwechsel nach mind. 1000 m
+  if (score >= nextPhaseAt) phaseChange();
 
   // Wind (nur bei Wind-Leveln)
   windNow = def.wind * Math.sin(simT * 0.45) * 320;
@@ -408,7 +410,7 @@ function update(dt) {
   if (state === 'play' && Math.random() < dt * 0.9) {
     const lane = Math.floor(rand(0, 4));
     const crowded = traffic.some(c => c.lane === lane && c.y < 260) || hazards.some(h => h.lane === lane && h.y < 260);
-    if (!crowded) coinsArr.push({ lane, x: laneCenter(lane), y: -40, t: 0, val: 10 + lvl * 2 });
+    if (!crowded) coinsArr.push({ lane, x: laneCenter(lane), y: -40, t: 0, val: 10 + tier * 2 });
   }
   for (let i = coinsArr.length - 1; i >= 0; i--) {
     const c = coinsArr[i]; c.y += speed * dt; c.t += dt;
@@ -447,7 +449,7 @@ function update(dt) {
   // Hindernisse (ab Level 4: Cones, ab Level 6: Barrieren)
   hazardT -= dt;
   if (hazardT <= 0) {
-    hazardT = rand(1.1, 2.1) / (1 + lvl * 0.05);
+    hazardT = rand(1.1, 2.1) / (1 + tier * 0.05);
     if (D.cones || D.barriers) {
       const lane = Math.floor(rand(0, 4));
       const crowded = traffic.some(c => c.lane === lane && c.y < 260) || hazards.some(h => h.lane === lane && h.y < 260);
@@ -804,11 +806,11 @@ function drawHUD() {
   ctx.beginPath(); ctx.arc(W - 18 - ctw - 12, 59, 7, 0, 6.2832); ctx.stroke();
 
   // Level-Anzeige + Fortschritt (Mitte oben)
-  const d = levelDefFor(lvl);
+  const d = curDef();
   ctx.textAlign = 'center';
   ctx.font = '800 15px "Segoe UI", system-ui, sans-serif';
   ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.fillText('LEVEL ' + (lvl + 1) + ' · ' + d.name + (dailyMode ? '  ·  ★ CHALLENGE' : ''), W / 2, 30);
+  ctx.fillText(d.name + (dailyMode ? '  ·  ★ CHALLENGE' : ''), W / 2, 30);
   if (state === 'play') {
     drawBtn('⏸', W / 2, 52, 56, 26, false, () => { state = 'pause'; menuSel = 0; blip(400, 0.06, 'sine', 0.05); });
     if (combo > 0) {
@@ -834,7 +836,7 @@ function drawHUD() {
     ctx.textAlign = 'left';
   }
   const pw = Math.min(260, W * 0.4);
-  const frac = clamp((score - lvlStart) / (lvlEnd - lvlStart), 0, 1);
+  const frac = clamp((score - phaseStartAt) / Math.max(1, nextPhaseAt - phaseStartAt), 0, 1);
   ctx.fillStyle = 'rgba(255,255,255,0.18)';
   rr(W/2 - pw/2, 40, pw, 6, 3); ctx.fill();
   ctx.fillStyle = '#ffd166';
@@ -877,7 +879,7 @@ function drawHUD() {
     ctx.fillText('AUTOBAHN RUSH', W / 2, H * 0.13);
     ctx.font = '600 15px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,0.75)';
-    ctx.fillText('LEVEL RACER  ·  REKORD ' + best + ' m  ·  MÜNZEN ' + coins, W / 2, H * 0.15 + 28);
+    ctx.fillText('ENDLESS RACER  ·  REKORD ' + best + ' m  ·  MÜNZEN ' + coins, W / 2, H * 0.15 + 28);
     // Auto-Vorschau mit aktuellem Lack
     const mskin = curSkin();
     drawCar(W / 2, H * 0.27, 42, 74, mskin.body, mskin.roof, 0.6, 0);
@@ -979,7 +981,7 @@ function drawHUD() {
     ctx.fillText('CRASH!', W / 2, H * 0.34);
     ctx.font = '800 24px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = '#fff';
-    ctx.fillText(score + ' m  ·  LEVEL ' + (lvl + 1) + ' · ' + levelDefFor(lvl).name, W / 2, H * 0.34 + 44);
+    ctx.fillText(score + ' m  ·  ' + phaseChanges + ' Phasen · ' + curDef().name, W / 2, H * 0.34 + 44);
     if (score >= best && score > 0) {
       ctx.font = '700 18px "Segoe UI", system-ui, sans-serif';
       ctx.fillStyle = '#ffd166';
