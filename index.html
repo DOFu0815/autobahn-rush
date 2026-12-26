@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#07080c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="AutobahnRush">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="favicon.png">
+<title>AUTOBAHN RUSH — Level Racer</title>
+<style>
+  html, body { margin:0; padding:0; height:100%; background:#07080c; overflow:hidden; }
+  canvas { display:block; touch-action:none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+
+// ================= Canvas / Setup =================
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+}
+window.addEventListener('resize', resize); resize();
+
+// ================= Helpers =================
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const rand = (a, b) => a + Math.random() * (b - a);
+function hex2rgb(h) { h = h.replace('#',''); return [parseInt(h.slice(0,2),16), parseInt(h.slice(2,4),16), parseInt(h.slice(4,6),16)]; }
+function rgbStr(a) { return 'rgb(' + Math.round(a[0]) + ',' + Math.round(a[1]) + ',' + Math.round(a[2]) + ')'; }
+function rgbaStr(a, al) { return 'rgba(' + Math.round(a[0]) + ',' + Math.round(a[1]) + ',' + Math.round(a[2]) + ',' + al + ')'; }
+function rr(x, y, w, h, r) {
+  r = Math.min(r, w/2, h/2);
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.arcTo(x+w, y, x+w, y+h, r);
+  ctx.arcTo(x+w, y+h, x, y+h, r);
+  ctx.arcTo(x, y+h, x, y, r);
+  ctx.arcTo(x, y, x+w, y, r);
+  ctx.closePath();
+}
+
+// ================= Level-Definitionen =================
+// Jedes Level: eigenes Theme, Wetter, Wind, Nebel. Ab Level 4 (Index 3): Hindernisse.
+const LEVEL_DEFS = [
+  { name:'TAG',          off:'#3f7d45', offDark:'#33683a', road:'#42454f', edge:'#efe9da', dash:'#f7f4e8', glow:0,    weather:null,   wind:0,   fog:0    },
+  { name:'ABENDGLOW',    off:'#5c3a50', offDark:'#4a2f44', road:'#3b3644', edge:'#ffd9a0', dash:'#ffe9c9', glow:0.45, weather:null,   wind:0,   fog:0.15 },
+  { name:'NACHT',        off:'#131722', offDark:'#0e121b', road:'#23252e', edge:'#93a6ff', dash:'#b3c4ff', glow:1,    weather:null,   wind:0,   fog:0.1  },
+  { name:'NEBEL',        off:'#5d646c', offDark:'#494f57', road:'#43474f', edge:'#dfe3e8', dash:'#eef1f4', glow:0.25, weather:null,   wind:0,   fog:0.85 },
+  { name:'GEWITTER',     off:'#20263a', offDark:'#161b2b', road:'#2a2e39', edge:'#8fa0d8', dash:'#a9b8e8', glow:0.8,  weather:'rain', wind:1,   fog:0.3  },
+  { name:'SCHNEE',       off:'#aeb9c2', offDark:'#93a0aa', road:'#5a5f6a', edge:'#ffffff', dash:'#ffffff', glow:0.4,  weather:'snow', wind:0.3, fog:0.25 },
+  { name:'MORGENGRAU',   off:'#6d5560', offDark:'#584450', road:'#3f3a44', edge:'#ffd9c4', dash:'#ffe8da', glow:0.2,  weather:null,   wind:0,   fog:0.5  },
+  { name:'ENDLOS-NACHT', off:'#0d0f16', offDark:'#090b10', road:'#1d1f27', edge:'#7f92ff', dash:'#9fb0ff', glow:1,    weather:'rain', wind:0.5, fog:0.2 },
+];
+function levelDefFor(L) {
+  if (L < LEVEL_DEFS.length) return LEVEL_DEFS[L];
+  return Object.assign({}, LEVEL_DEFS[L % LEVEL_DEFS.length], { name: 'ZONE ' + (L + 1) });
+}
+function levelLen(L) { return 700 + L * 180; } // Meter pro Level
+function diffParams(L) {
+  return {
+    speedMult: 1 + Math.min(L, 24) * 0.09,
+    spawnBase: Math.max(0.30, 1.05 - L * 0.075),
+    trafficMult: 1 + Math.min(L, 30) * 0.05,
+    cones: L >= 3,
+    barriers: L >= 5,
+  };
+}
+
+// ================= State =================
+let state = 'menu'; // menu | play | over
+let score = 0, best = +(localStorage.getItem('rush_best') || 0);
+let dist = 0;            // gefahrene Pixel (Welt)
+let speed = 0;            // px/s
+let boost = 1;            // Boost-Energie 0..1
+let boosting = false;
+let shake = 0, flash = 0;
+let simT = 0;
+let lvl = 0, lvlStart = 0, lvlEnd = levelLen(0);
+let bannerText = '', bannerT = 99;
+let windNow = 0;
+let curWeather = null;
+let rain = [], snow = [], hazards = [];
+let hazardT = 0, spawnT = 0, traffic = [], decor = [], parts = [], floats = [];
+let decorT = 0;
+
+// Theme-Display (wird pro Level weich interpoliert)
+const disp = { off: hex2rgb(LEVEL_DEFS[0].off), offDark: hex2rgb(LEVEL_DEFS[0].offDark), road: hex2rgb(LEVEL_DEFS[0].road), edge: hex2rgb(LEVEL_DEFS[0].edge), dash: hex2rgb(LEVEL_DEFS[0].dash), glow: 0, fog: 0 };
+function snapTheme(d) {
+  disp.off = hex2rgb(d.off); disp.offDark = hex2rgb(d.offDark); disp.road = hex2rgb(d.road);
+  disp.edge = hex2rgb(d.edge); disp.dash = hex2rgb(d.dash); disp.glow = d.glow; disp.fog = d.fog;
+}
+function lerpTheme(d, k) {
+  const t = { off: hex2rgb(d.off), offDark: hex2rgb(d.offDark), road: hex2rgb(d.road), edge: hex2rgb(d.edge), dash: hex2rgb(d.dash) };
+  for (const key of ['off','offDark','road','edge','dash'])
+    for (let i = 0; i < 3; i++) disp[key][i] = lerp(disp[key][i], t[key][i], k);
+  disp.glow = lerp(disp.glow, d.glow, k);
+  disp.fog = lerp(disp.fog, d.fog, k);
+}
+
+// ================= Audio =================
+let AC = null, muted = false;
+function audio() { if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} } return AC; }
+function blip(freq, dur, type, gain) {
+  const ac = audio(); if (!ac || muted) return;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type || 'square'; o.frequency.value = freq;
+  g.gain.setValueAtTime(gain || 0.08, ac.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + dur);
+  o.connect(g); g.connect(ac.destination);
+  o.start(); o.stop(ac.currentTime + dur);
+}
+let engineOsc = null, engineGain = null;
+function engineTick() {
+  const ac = audio(); if (!ac) return;
+  if (!engineOsc) {
+    engineOsc = ac.createOscillator(); engineGain = ac.createGain();
+    engineOsc.type = 'sawtooth'; engineOsc.frequency.value = 60;
+    engineGain.gain.value = 0;
+    engineOsc.connect(engineGain); engineGain.connect(ac.destination);
+    engineOsc.start();
+  }
+  const f = 50 + speed * 0.12 + (boosting ? 40 : 0);
+  engineOsc.frequency.value = clamp(f, 40, 400);
+  engineGain.gain.value = (state === 'play' && !muted) ? 0.03 : 0;
+}
+
+// ================= Input =================
+const keys = {};
+window.addEventListener('keydown', e => {
+  if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown',' ','Space'].includes(e.key) || ['a','d','w','s','A','D','W','S'].includes(e.key)) e.preventDefault();
+  keys[e.key.toLowerCase()] = true;
+  if (e.key === ' ') startOrRestart();
+  if (e.key.toLowerCase() === 'm') { muted = !muted; blip(muted ? 300 : 700, 0.08, 'sine', 0.05); }
+  if (e.key === 'Enter') startOrRestart();
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+function startOrRestart() { if (state !== 'play') startGame(); }
+
+// Touch: links/rechts tippen = Spur, halten = Boost
+let touchX = null;
+cv.addEventListener('pointerdown', e => {
+  touchX = e.clientX;
+  if (state !== 'play') { startGame(); return; }
+  if (e.clientX < W * 0.3) keys['arrowleft'] = true;
+  else if (e.clientX > W * 0.7) keys['arrowright'] = true;
+  else keys[' '] = true;
+});
+cv.addEventListener('pointerup', e => { keys['arrowleft'] = false; keys['arrowright'] = false; keys[' '] = false; touchX = null; });
+cv.addEventListener('pointercancel', () => { keys['arrowleft'] = false; keys['arrowright'] = false; keys[' '] = false; });
+
+// ================= Wetter =================
+function seedWeather() {
+  rain = []; snow = [];
+  curWeather = levelDefFor(lvl).weather;
+  if (curWeather === 'rain') for (let i = 0; i < 130; i++) rain.push({ x: rand(0, W), y: rand(0, H), l: rand(10, 24), s: rand(700, 1200) });
+  if (curWeather === 'snow') for (let i = 0; i < 90; i++) snow.push({ x: rand(0, W), y: rand(0, H), r: rand(1.5, 3.5), ph: rand(0, 6.28), s: rand(50, 140) });
+}
+
+// ================= Spiel-Start =================
+function startGame() {
+  state = 'play';
+  score = 0; dist = 0; speed = 0; boost = 1; boosting = false;
+  shake = 0; flash = 0; simT = 0;
+  lvl = 0; lvlStart = 0; lvlEnd = levelLen(0);
+  traffic = []; hazards = []; parts = []; floats = []; decor = [];
+  spawnT = 0.8; hazardT = 2.5; decorT = 0;
+  windNow = 0;
+  player.lane = 1; player.x = laneCenter(1); player.vx = 0; player.tilt = 0;
+  seedWeather();
+  snapTheme(levelDefFor(0));
+  bannerText = 'LEVEL 1 · ' + levelDefFor(0).name; bannerT = 0;
+  blip(440, 0.1, 'square', 0.06);
+}
+
+// ================= Level-Aufstieg =================
+function levelUp() {
+  lvl++;
+  lvlStart = lvlEnd;
+  lvlEnd += levelLen(lvl);
+  const d = levelDefFor(lvl);
+  bannerText = 'LEVEL ' + (lvl + 1) + ' · ' + d.name;
+  bannerT = 0;
+  flash = Math.max(flash, 0.5);
+  seedWeather();
+  hazardT = Math.min(hazardT, 1.2);
+  blip(523, 0.12, 'square', 0.06);
+  setTimeout(() => blip(659, 0.12, 'square', 0.06), 90);
+  setTimeout(() => blip(784, 0.2, 'square', 0.06), 180);
+  for (let i = 0; i < 26; i++) {
+    const a = i / 26 * Math.PI * 2;
+    parts.push({ x: player.x, y: H - 130, vx: Math.cos(a) * 280, vy: Math.sin(a) * 280, life: 0.6, t: 0, r: 3, c: '#ffd166' });
+  }
+}
+
+// ================= Geometrie =================
+function roadW() { return Math.min(W * 0.74, 640); }
+function laneW() { return roadW() / 4; }
+function laneX(i) { return (W - roadW()) / 2 + laneW() * i; }
+function laneCenter(i) { return laneX(i) + laneW() / 2; }
+
+// ================= Spieler =================
+const player = { lane: 1, x: 0, vx: 0, w: 44, h: 78, tilt: 0 };
+
+// ================= Update =================
+function update(dt) {
+  simT += dt;
+  bannerT += dt;
+  shake = Math.max(0, shake - dt * 3);
+  flash = Math.max(0, flash - dt * 2);
+  lerpTheme(levelDefFor(lvl), 1 - Math.exp(-2.5 * dt));
+
+  // Partikel
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i]; p.t += dt;
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.96; p.vy *= 0.96;
+    if (p.t > p.life) parts.splice(i, 1);
+  }
+  for (let i = floats.length - 1; i >= 0; i--) {
+    const f = floats[i]; f.t += dt; f.y -= 40 * dt;
+    if (f.t > f.life) floats.splice(i, 1);
+  }
+
+  // Wetter-Partikel (laufen auch im Menü)
+  if (curWeather === 'rain') {
+    for (const d of rain) {
+      d.y += d.s * dt; d.x += windNow * 0.25 * dt;
+      if (d.y > H + 20) { d.y = -20; d.x = rand(0, W); }
+      if (d.x > W + 20) d.x -= W + 40; else if (d.x < -20) d.x += W + 40;
+    }
+  } else if (curWeather === 'snow') {
+    for (const d of snow) {
+      d.y += d.s * dt; d.x += Math.sin(simT * 1.3 + d.ph) * 30 * dt + windNow * 0.08 * dt;
+      if (d.y > H + 10) { d.y = -10; d.x = rand(0, W); }
+      if (d.x > W + 10) d.x -= W + 20; else if (d.x < -10) d.x += W + 20;
+    }
+  }
+
+  if (state !== 'play') { engineTick(); return; }
+
+  const D = diffParams(lvl);
+  const def = levelDefFor(lvl);
+
+  // Level-Aufstieg
+  if (score >= lvlEnd) levelUp();
+
+  // Wind (nur bei Wind-Leveln)
+  windNow = def.wind * Math.sin(simT * 0.45) * 320;
+
+  // Tempo
+  const baseSpeed = Math.min(1900, (280 + Math.min(520, score * 0.4)) * D.speedMult);
+  boosting = (keys[' '] || keys['shift']) && boost > 0;
+  if (boosting) boost = Math.max(0, boost - dt * 0.45);
+  else boost = Math.min(1, boost + dt * 0.12);
+  const target = baseSpeed * (boosting ? 1.7 : 1) * (keys['arrowdown'] || keys['s'] ? 0.55 : 1);
+  speed = lerp(speed, target, 1 - Math.exp(-1.2 * dt));
+  dist += speed * dt;
+  score = Math.floor(dist / 8);
+
+  // Lenken + Wind
+  const ax = (keys['arrowleft'] || keys['a'] ? -1 : 0) + (keys['arrowright'] || keys['d'] ? 1 : 0);
+  player.vx += ax * 3000 * dt + windNow * dt;
+  player.vx *= Math.pow(0.0008, dt);
+  player.x += player.vx * dt;
+  const minX = laneX(0) + player.w / 2 + 6, maxX = laneX(3) + laneW() - player.w / 2 - 6;
+  if (player.x < minX) { player.x = minX; player.vx = 0; }
+  if (player.x > maxX) { player.x = maxX; player.vx = 0; }
+  player.tilt = lerp(player.tilt, clamp(player.vx / 600, -1, 1), 1 - Math.exp(-8 * dt));
+
+  // Verkehr spawnen
+  spawnT -= dt;
+  if (spawnT <= 0) {
+    spawnT = Math.max(0.30, D.spawnBase - score / 6000) * rand(0.7, 1.3);
+    const lane = Math.floor(rand(0, 4));
+    // Fairness: nicht in Spur spawnen, die ganz oben schon verstopft ist
+    const crowded = traffic.some(c => c.lane === lane && c.y < 260);
+    if (!crowded) {
+      traffic.push({
+        lane, x: laneCenter(lane), y: -120,
+        w: laneW() * 0.6, h: rand(70, 92),
+        v: rand(0.35, 0.6) * D.trafficMult,
+        hue: rand(0, 360), passed: false,
+      });
+    }
+  }
+
+  // Verkehr bewegen + Kollision / Near-Miss
+  for (let i = traffic.length - 1; i >= 0; i--) {
+    const c = traffic[i];
+    c.y += speed * c.v * dt;
+    if (c.y > H + 140) { traffic.splice(i, 1); continue; }
+    if (!c.passed && Math.abs(c.y - (H - 130)) < c.h / 2 + player.h / 2) {
+      const dx = Math.abs(c.x - player.x);
+      if (dx < (player.w + c.w) / 2 - 8) { crash(); return; }
+      if (dx < (player.w + c.w) / 2 + 26) {
+        c.passed = true;
+        score += 25; dist += 200;
+        floats.push({ x: player.x, y: H - 190, t: 0, life: 0.8, txt: 'NAHE KURVE +25' });
+        blip(880, 0.07, 'triangle', 0.05);
+      }
+    }
+  }
+
+  // Hindernisse (ab Level 4: Cones, ab Level 6: Barrieren)
+  hazardT -= dt;
+  if (hazardT <= 0) {
+    hazardT = rand(1.1, 2.1) / (1 + lvl * 0.05);
+    if (D.cones || D.barriers) {
+      const lane = Math.floor(rand(0, 4));
+      const crowded = traffic.some(c => c.lane === lane && c.y < 260) || hazards.some(h => h.lane === lane && h.y < 260);
+      if (!crowded) {
+        const isBar = D.barriers && Math.random() < 0.35;
+        hazards.push({ lane, x: laneCenter(lane), y: -80, type: isBar ? 'bar' : 'cone', w: isBar ? laneW() * 0.8 : laneW() * 0.24, h: isBar ? 26 : 20 });
+      }
+    }
+  }
+  for (let i = hazards.length - 1; i >= 0; i--) {
+    const hz = hazards[i];
+    hz.y += speed * dt;
+    if (hz.y > H + 60) { hazards.splice(i, 1); continue; }
+    if (Math.abs(hz.y - (H - 130)) < hz.h / 2 + player.h / 2 - 6) {
+      const dx = Math.abs(hz.x - player.x);
+      if (dx < hz.w / 2 + player.w / 2 - 10) { crash(); return; }
+    }
+  }
+
+  // Deko (Bäume/Masten)
+  decorT -= dt;
+  if (decorT <= 0) {
+    decorT = 0.25;
+    decor.push({ y: -60, side: Math.random() < 0.5 ? 0 : 1, kind: Math.random() < 0.7 ? 'tree' : 'pole' });
+  }
+  for (let i = decor.length - 1; i >= 0; i--) { decor[i].y += speed * dt; if (decor[i].y > H + 80) decor.splice(i, 1); }
+
+  // Abgas bei Boost
+  if (boosting && Math.random() < 0.6) {
+    parts.push({ x: player.x + rand(-8, 8), y: H - 90, vx: rand(-30, 30), vy: rand(120, 260), life: 0.4, t: 0, r: rand(2, 5), c: '#ffca3a' });
+  }
+
+  engineTick();
+}
+
+function crash() {
+  state = 'over';
+  shake = 1; flash = 1;
+  if (score > best) { best = score; localStorage.setItem('rush_best', best); }
+  blip(110, 0.4, 'sawtooth', 0.12);
+  setTimeout(() => blip(70, 0.5, 'sawtooth', 0.1), 80);
+  for (let i = 0; i < 40; i++) {
+    const a = rand(0, Math.PI * 2), s = rand(60, 420);
+    parts.push({ x: player.x, y: H - 130, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rand(0.4, 0.9), t: 0, r: rand(2, 5), c: Math.random() < 0.5 ? '#ff5d5d' : '#ffca3a' });
+  }
+}
+
+// ================= Render =================
+function drawCar(x, y, w, h, body, roof, glow, tilt) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(tilt * 0.12);
+  // Schatten
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  rr(-w/2 + 3, -h/2 + 5, w, h, 10); ctx.fill();
+  // Karosserie
+  ctx.fillStyle = body;
+  rr(-w/2, -h/2, w, h, 10); ctx.fill();
+  // Windschutzscheibe + Heck
+  ctx.fillStyle = 'rgba(20,24,34,0.85)';
+  rr(-w/2 + 5, -h/2 + h*0.16, w - 10, h*0.2, 5); ctx.fill();
+  rr(-w/2 + 5, h/2 - h*0.30, w - 10, h*0.16, 5); ctx.fill();
+  // Dach
+  ctx.fillStyle = roof;
+  rr(-w/2 + 4, -h/2 + h*0.40, w - 8, h*0.26, 6); ctx.fill();
+  // Lichtkegel bei Nacht
+  if (glow > 0.15) {
+    ctx.globalAlpha = glow * 0.5;
+    const lg = ctx.createLinearGradient(0, -h/2, 0, -h/2 - 130);
+    lg.addColorStop(0, 'rgba(255,247,204,0.55)'); lg.addColorStop(1, 'rgba(255,247,204,0)');
+    ctx.fillStyle = lg;
+    ctx.beginPath(); ctx.moveTo(-w/2 + 4, -h/2); ctx.lineTo(-w/2 - 10, -h/2 - 130); ctx.lineTo(w/2 + 10, -h/2 - 130); ctx.lineTo(w/2 - 4, -h/2); ctx.closePath(); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  // Rücklichter
+  ctx.fillStyle = glow > 0.15 ? '#ff5544' : 'rgba(255,85,68,0.7)';
+  ctx.fillRect(-w/2 + 3, h/2 - 6, 8, 4);
+  ctx.fillRect(w/2 - 11, h/2 - 6, 8, 4);
+  ctx.restore();
+}
+
+function drawCone(x, y, w) {
+  ctx.save(); ctx.translate(x, y);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.beginPath(); ctx.ellipse(2, 8, w * 0.7, 5, 0, 0, 6.29); ctx.fill();
+  ctx.fillStyle = '#ff7f2a';
+  ctx.beginPath(); ctx.moveTo(0, -14); ctx.lineTo(-w/2, 8); ctx.lineTo(w/2, 8); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(-w/4, -4, w/2, 4);
+  ctx.restore();
+}
+
+function drawBarrier(cx, cy, w, h) {
+  ctx.save(); ctx.translate(cx, cy);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  rr(-w/2 + 2, -h/2 + 4, w, h, 4); ctx.fill();
+  ctx.fillStyle = '#f2f2f2';
+  rr(-w/2, -h/2, w, h, 4); ctx.fill();
+  ctx.fillStyle = '#e03e3e';
+  const n = Math.max(3, Math.floor(w / 26));
+  for (let i = 0; i < n; i += 2) ctx.fillRect(-w/2 + (i + 0.25) * (w / n), -h/2 + 3, w / n * 0.6, h - 6);
+  ctx.restore();
+}
+
+function render() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (shake > 0) ctx.translate(rand(-1, 1) * shake * 9, rand(-1, 1) * shake * 9);
+
+  // Hintergrund (off-field)
+  ctx.fillStyle = rgbStr(disp.off);
+  ctx.fillRect(-20, -20, W + 40, H + 40);
+  const sideG = ctx.createLinearGradient(0, 0, W, 0);
+  sideG.addColorStop(0, rgbaStr(disp.offDark, 0.9));
+  sideG.addColorStop(0.5, rgbaStr(disp.offDark, 0));
+  sideG.addColorStop(1, rgbaStr(disp.offDark, 0.9));
+  ctx.fillStyle = sideG; ctx.fillRect(0, 0, W, H);
+
+  // Deko
+  for (const d of decor) {
+    const x = d.side === 0 ? laneX(0) - 34 : laneX(4) + 34;
+    if (d.kind === 'tree') {
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.beginPath(); ctx.ellipse(x + 3, d.y + 4, 14, 8, 0, 0, 6.29); ctx.fill();
+      ctx.fillStyle = disp.glow > 0.5 ? '#1c3a2a' : '#2e5d3a';
+      ctx.beginPath(); ctx.arc(x, d.y, 15, 0, 6.29); ctx.fill();
+      ctx.fillStyle = disp.glow > 0.5 ? '#25493a' : '#3a7048';
+      ctx.beginPath(); ctx.arc(x - 4, d.y - 4, 9, 0, 6.29); ctx.fill();
+    } else {
+      ctx.fillStyle = '#555b66';
+      ctx.fillRect(x - 2, d.y - 26, 4, 30);
+      if (disp.glow > 0.3) {
+        ctx.fillStyle = 'rgba(255,220,130,' + (0.5 * disp.glow) + ')';
+        ctx.beginPath(); ctx.arc(x, d.y - 28, 5, 0, 6.29); ctx.fill();
+      }
+    }
+  }
+
+  // Straße
+  const rx = laneX(0);
+  ctx.fillStyle = rgbStr(disp.road);
+  ctx.fillRect(rx, 0, roadW(), H);
+  // Nässe-Glanz bei Regen
+  if (curWeather === 'rain') {
+    const wg = ctx.createLinearGradient(rx, 0, rx + roadW(), 0);
+    wg.addColorStop(0, 'rgba(255,255,255,0)'); wg.addColorStop(0.5, 'rgba(255,255,255,0.05)'); wg.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = wg; ctx.fillRect(rx, 0, roadW(), H);
+  }
+  // Bordsteine rot/weiß
+  const seg = 46;
+  const off = (dist % (seg * 2));
+  for (let y = -seg * 2; y < H + seg; y += seg) {
+    const even = (Math.floor((y + off) / seg) % 2) === 0;
+    ctx.fillStyle = even ? rgbStr(disp.edge) : '#d84343';
+    ctx.fillRect(rx - 10, y, 10, seg);
+    ctx.fillRect(rx + roadW(), y, 10, seg);
+  }
+  // Spurenstriche
+  ctx.fillStyle = rgbStr(disp.dash);
+  const dashLen = 54, gap = 40;
+  const dOff = dist % (dashLen + gap);
+  for (let l = 1; l < 4; l++) {
+    const x = laneX(l) - 3;
+    for (let y = -dashLen - dOff; y < H + dashLen; y += dashLen + gap) ctx.fillRect(x, y, 6, dashLen);
+  }
+
+  // Hindernisse
+  for (const hz of hazards) { if (hz.type === 'cone') drawCone(hz.x, hz.y, hz.w); else drawBarrier(hz.x, hz.y, hz.w, hz.h); }
+
+  // Verkehr
+  for (const c of traffic) {
+    const body = 'hsl(' + c.hue + ',55%,52%)';
+    const roof = 'hsl(' + c.hue + ',45%,38%)';
+    drawCar(c.x, c.y, c.w, c.h, body, roof, disp.glow, 0);
+  }
+
+  // Spieler
+  if (state !== 'over' || Math.floor(simT * 10) % 2 === 0) {
+    drawCar(player.x, H - 130, player.w, player.h, boosting ? '#ffca3a' : '#ff6b35', '#c94f1e', disp.glow, player.tilt);
+  }
+
+  // Wind-Strichen
+  if (Math.abs(windNow) > 70) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+    ctx.lineWidth = 1.5;
+    const n = Math.min(12, Math.floor(Math.abs(windNow) / 40));
+    for (let i = 0; i < n; i++) {
+      const y = ((simT * 300 + i * 137) % (H + 40)) - 20;
+      const len = 40 + (i % 3) * 30;
+      ctx.beginPath(); ctx.moveTo(rand(0, W), y); ctx.lineTo(rand(0, W) + Math.sign(windNow) * len, y); ctx.stroke();
+    }
+  }
+
+  // Regen / Schnee
+  if (curWeather === 'rain') {
+    ctx.strokeStyle = 'rgba(170,190,230,0.35)';
+    ctx.lineWidth = 1.4;
+    for (const d of rain) {
+      ctx.beginPath(); ctx.moveTo(d.x, d.y); ctx.lineTo(d.x - windNow * 0.02, d.y - d.l); ctx.stroke();
+    }
+  } else if (curWeather === 'snow') {
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    for (const d of snow) { ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, 6.29); ctx.fill(); }
+  }
+
+  // Partikel (additiv)
+  ctx.globalCompositeOperation = 'lighter';
+  for (const p of parts) {
+    ctx.globalAlpha = 1 - p.t / p.life;
+    ctx.fillStyle = p.c;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.29); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+
+  // Score-Floats
+  ctx.textAlign = 'center';
+  for (const f of floats) {
+    ctx.globalAlpha = 1 - f.t / f.life;
+    ctx.font = '700 15px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText(f.txt, f.x, f.y);
+  }
+  ctx.globalAlpha = 1;
+
+  // Boost-Vignette
+  if (boosting) {
+    const vg = ctx.createRadialGradient(W/2, H/2, Math.min(W, H) * 0.3, W/2, H/2, Math.max(W, H) * 0.7);
+    vg.addColorStop(0, 'rgba(255,120,40,0)');
+    vg.addColorStop(1, 'rgba(255,120,40,0.22)');
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  }
+
+  // Nebel-Overlay
+  if (disp.fog > 0.03) {
+    const fg = ctx.createLinearGradient(0, 0, 0, H * 0.6);
+    fg.addColorStop(0, 'rgba(205,210,220,' + (0.55 * disp.fog) + ')');
+    fg.addColorStop(1, 'rgba(205,210,220,0)');
+    ctx.fillStyle = fg; ctx.fillRect(0, 0, W, H * 0.6);
+    ctx.fillStyle = 'rgba(205,210,220,' + (0.06 * disp.fog) + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // Flash
+  if (flash > 0) { ctx.fillStyle = 'rgba(255,255,255,' + flash * 0.5 + ')'; ctx.fillRect(0, 0, W, H); }
+
+  drawHUD();
+}
+
+function drawHUD() {
+  ctx.textAlign = 'left';
+  ctx.font = '800 26px "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.fillText(score + ' m', 18, 40);
+  ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillText('REKORD ' + best + ' m', 18, 60);
+
+  ctx.textAlign = 'right';
+  ctx.font = '800 22px "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.fillText(Math.round(speed / 8) + ' km/h', W - 18, 40);
+
+  // Level-Anzeige + Fortschritt (Mitte oben)
+  const d = levelDefFor(lvl);
+  ctx.textAlign = 'center';
+  ctx.font = '800 15px "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.fillText('LEVEL ' + (lvl + 1) + ' · ' + d.name, W / 2, 30);
+  const pw = Math.min(260, W * 0.4);
+  const frac = clamp((score - lvlStart) / (lvlEnd - lvlStart), 0, 1);
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  rr(W/2 - pw/2, 40, pw, 6, 3); ctx.fill();
+  ctx.fillStyle = '#ffd166';
+  rr(W/2 - pw/2, 40, pw * frac, 6, 3); ctx.fill();
+
+  // Boost-Leiste
+  const bw = Math.min(300, W * 0.5);
+  ctx.fillStyle = 'rgba(255,255,255,0.15)';
+  rr(W/2 - bw/2, H - 34, bw, 10, 5); ctx.fill();
+  const bg = ctx.createLinearGradient(W/2 - bw/2, 0, W/2 + bw/2, 0);
+  bg.addColorStop(0, '#ff6b35'); bg.addColorStop(1, '#ffca3a');
+  ctx.fillStyle = bg;
+  rr(W/2 - bw/2, H - 34, bw * boost, 10, 5); ctx.fill();
+
+  // Level-Banner
+  if (bannerT < 1.8) {
+    const a = bannerT < 1.2 ? 1 : 1 - (bannerT - 1.2) / 0.6;
+    const s = 1 + 0.3 * Math.exp(-bannerT * 4);
+    ctx.globalAlpha = a;
+    ctx.font = '900 ' + Math.round(38 * s) + 'px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText(bannerText, W / 2, H * 0.24);
+    ctx.globalAlpha = 1;
+  }
+
+  if (state === 'menu') {
+    ctx.fillStyle = 'rgba(7,8,12,0.72)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.font = '900 52px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText('AUTOBAHN RUSH', W / 2, H * 0.3);
+    ctx.font = '600 16px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillText('Leertaste / Enter zum Starten', W / 2, H * 0.3 + 44);
+    ctx.font = '500 14px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    const lines = [
+      '← → / A D  Spur wechseln      ↑ ↓  Gas / Bremsen',
+      'Leertaste  Boost      M  Ton an/aus',
+      '',
+      'Level für Level schwerer: jedes Level bringt ein eigenes',
+      'Theme & Wetter — Tag, Abend, Nacht, Nebel, Gewitter, Schnee …',
+      'Ab Level 4: Cones, ab Level 6: Barrieren. Nahe Vorbeifahrt: +25 m',
+    ];
+    lines.forEach((t, i) => ctx.fillText(t, W / 2, H * 0.48 + i * 24));
+  }
+
+  if (state === 'over') {
+    ctx.fillStyle = 'rgba(7,8,12,0.66)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.font = '900 56px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#ff5d5d';
+    ctx.fillText('CRASH!', W / 2, H * 0.34);
+    ctx.font = '800 24px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(score + ' m  ·  LEVEL ' + (lvl + 1) + ' · ' + levelDefFor(lvl).name, W / 2, H * 0.34 + 44);
+    if (score >= best && score > 0) {
+      ctx.font = '700 18px "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = '#ffd166';
+      ctx.fillText('NEUER REKORD!', W / 2, H * 0.34 + 76);
+    }
+    ctx.font = '600 15px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillText('Leertaste / Enter / Tap für neue Runde', W / 2, H * 0.34 + 108);
+  }
+}
+
+// ================= Loop =================
+let last = performance.now();
+function frame(now) {
+  const dt = clamp((now - last) / 1000, 0, 0.05);
+  last = now;
+  update(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+<script>
+// PWA: Service Worker nur ueber https registrieren (lokal per file:// laeuft das Spiel ohne SW)
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+</script>
+</body>
+</html>
